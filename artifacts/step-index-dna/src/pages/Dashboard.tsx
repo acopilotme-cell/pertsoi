@@ -1,7 +1,8 @@
 
-import { useState } from "react";
-import { Activity, Brain, Sliders, Dna } from "lucide-react";
+import { useState, useCallback } from "react";
+import { Activity, Brain, Sliders, Dna, Download } from "lucide-react";
 import { useDNA } from "../hooks/useDNA";
+import type { DNAResult } from "../hooks/useDNA";
 import { DigitEntropyGauge } from "../components/DigitEntropyGauge";
 import { MarkovMatrix } from "../components/MarkovMatrix";
 import { ExhaustionNeedle } from "../components/ExhaustionNeedle";
@@ -10,12 +11,86 @@ import { RegimeTimeline } from "../components/RegimeTimeline";
 import { DataInput } from "../components/DataInput";
 import { PriceChart } from "../components/PriceChart";
 
+function exportBotJSON(result: DNAResult, totalTicks: number) {
+  const lastRegime = result.regimes[result.regimes.length - 1] ?? null;
+  const markovUUprob = result.markov.probabilities["UU"]?.U ?? 0.5;
+
+  const payload = {
+    timestamp: new Date().toISOString(),
+    current_dna: {
+      anchor_digit: result.confidence.anchorDigit,
+      avoid_digit: result.confidence.avoidDigit,
+      current_price_digit: result.confidence.currentPriceDigit,
+      markov_bias_pct: Math.round(markovUUprob * 100),
+      markov_state: result.markov.currentState,
+      regime: result.markov.dominantBias,
+      trend_lock: result.markov.trendLock,
+      fake_out: result.markov.fakeOut,
+    },
+    master_confidence: {
+      mcs: parseFloat(result.confidence.mcs.toFixed(2)),
+      markov_edge: parseFloat((result.confidence.markovEdge * 100).toFixed(2)),
+      strain_ratio: parseFloat((result.confidence.strainRatio * 100).toFixed(2)),
+      entropy_bias: parseFloat((result.confidence.entropyBias * 100).toFixed(2)),
+      signal: result.confidence.signal,
+    },
+    exhaustion: {
+      ema_50: parseFloat(result.exhaustion.ema50.toFixed(4)),
+      strain: parseFloat(result.exhaustion.strain.toFixed(2)),
+      strain_ratio: parseFloat((result.exhaustion.strainRatio * 100).toFixed(2)),
+      snap_back_alert: result.exhaustion.snapBackAlert,
+    },
+    active_regime: lastRegime
+      ? {
+          index: result.regimes.length - 1,
+          tick_count: lastRegime.tickCount,
+          anchor_digit: lastRegime.anchorDigit,
+          markov_bias: lastRegime.markovBias,
+          volatility: parseFloat(lastRegime.volatility.toFixed(6)),
+          color: lastRegime.dominantColor,
+        }
+      : null,
+    regime_count: result.regimes.length,
+    total_ticks: totalTicks,
+    window_size: result.windowSize,
+    digit_entropy: {
+      counts: result.entropy.counts,
+      z_scores: result.entropy.zScores.map((z) => parseFloat(z.toFixed(3))),
+      anchors: result.entropy.anchors,
+      avoids: result.entropy.avoids,
+    },
+    bot_action:
+      result.confidence.mcs > 75 ? "TRADE_TOWARD_ANCHOR" : "WAIT",
+    bot_notes:
+      result.confidence.mcs > 75
+        ? `Confidence ${result.confidence.mcs.toFixed(1)}% — entry conditions met. Target digit: ${result.confidence.anchorDigit ?? "any"}.`
+        : `Confidence ${result.confidence.mcs.toFixed(1)}% — below 75% threshold. Standing by.`,
+  };
+
+  const jsonData = JSON.stringify(payload, null, 2);
+  const blob = new Blob([jsonData], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "dna-config.json";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export function Dashboard() {
   const [windowSize, setWindowSize] = useState(500);
+  const [exportFlash, setExportFlash] = useState(false);
 
   const { result, isProcessing, totalTicks, loadCSV, addTick, clearData, prices } = useDNA({
     windowSize,
   });
+
+  const handleExport = useCallback(() => {
+    if (!result) return;
+    exportBotJSON(result, totalTicks);
+    setExportFlash(true);
+    setTimeout(() => setExportFlash(false), 800);
+  }, [result, totalTicks]);
 
   return (
     <div className="min-h-screen bg-[#0a0d14] text-white">
@@ -35,7 +110,7 @@ export function Dashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-6">
+          <div className="flex items-center gap-4">
             <div className="flex items-center gap-2">
               <Sliders className="w-3.5 h-3.5 text-gray-400" />
               <span className="text-xs text-gray-400">Look-back:</span>
@@ -58,6 +133,22 @@ export function Dashboard() {
                 {isProcessing ? "Computing..." : totalTicks > 0 ? `${totalTicks.toLocaleString()} ticks` : "No data"}
               </span>
             </div>
+
+            <button
+              onClick={handleExport}
+              disabled={!result}
+              className={`flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold border transition-all duration-200
+                ${result
+                  ? exportFlash
+                    ? "bg-emerald-500/40 text-emerald-200 border-emerald-400/60 scale-95"
+                    : "bg-violet-500/20 text-violet-300 border-violet-500/40 hover:bg-violet-500/35 hover:text-violet-200"
+                  : "bg-white/5 text-gray-600 border-white/10 cursor-not-allowed"
+                }`}
+              data-testid="button-export-json"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {exportFlash ? "Exported!" : "Export Bot JSON"}
+            </button>
           </div>
         </div>
       </header>
@@ -87,10 +178,10 @@ export function Dashboard() {
               <div className="rounded-xl border border-white/10 bg-white/5 p-6 text-center">
                 <Brain className="w-8 h-8 text-gray-600 mx-auto mb-3" />
                 <div className="text-sm text-gray-500">
-                  Upload a CSV or inject ticks to activate the engine
+                  Upload a CSV or connect live to activate the engine
                 </div>
                 <div className="mt-3 text-xs text-gray-600">
-                  Supports bulk CSV (up to 20,000 ticks) with background processing
+                  Supports CSV (up to 20,000 ticks) or Deriv live stream
                 </div>
               </div>
             )}

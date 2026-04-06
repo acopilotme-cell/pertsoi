@@ -1,6 +1,9 @@
 
 import { useState, useRef, useCallback } from "react";
-import { Upload, Wifi, WifiOff, RefreshCw, Trash2 } from "lucide-react";
+import { Upload, Wifi, WifiOff, RefreshCw, Trash2, Radio } from "lucide-react";
+
+const DERIV_WS_URL = "wss://ws.deriv.com/websockets/v3?app_id=1089";
+const MAX_TICKS = 2000;
 
 interface Props {
   onCSVLoad: (text: string) => void;
@@ -12,12 +15,15 @@ interface Props {
 
 export function DataInput({ onCSVLoad, onAddTick, onClear, totalTicks, isProcessing }: Props) {
   const [mode, setMode] = useState<"csv" | "realtime">("csv");
-  const [wsUrl, setWsUrl] = useState("wss://");
+  const [wsUrl, setWsUrl] = useState(DERIV_WS_URL);
   const [wsStatus, setWsStatus] = useState<"idle" | "connecting" | "connected" | "error">("idle");
+  const [wsTickCount, setWsTickCount] = useState(0);
   const [manualPrice, setManualPrice] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const lastPriceRef = useRef<number | null>(null);
+  const livePricesRef = useRef<number[]>([]);
 
   const handleFile = useCallback((file: File) => {
     if (!file) return;
@@ -36,24 +42,52 @@ export function DataInput({ onCSVLoad, onAddTick, onClear, totalTicks, isProcess
     if (file) handleFile(file);
   };
 
-  const connectWS = () => {
+  const connectLive = () => {
     if (wsRef.current) {
       wsRef.current.close();
     }
     setWsStatus("connecting");
+    setWsTickCount(0);
+    livePricesRef.current = [];
+
     try {
       const ws = new WebSocket(wsUrl);
-      ws.onopen = () => setWsStatus("connected");
-      ws.onclose = () => setWsStatus("idle");
-      ws.onerror = () => setWsStatus("error");
+
+      ws.onopen = () => {
+        setWsStatus("connected");
+        ws.send(JSON.stringify({ ticks: "STEPINDEX", subscribe: 1 }));
+      };
+
+      ws.onclose = () => {
+        setWsStatus("idle");
+        wsRef.current = null;
+      };
+
+      ws.onerror = () => {
+        setWsStatus("error");
+        wsRef.current = null;
+      };
+
       ws.onmessage = (e) => {
         try {
-          const data = JSON.parse(e.data);
-          if (typeof data.price === "number") {
-            onAddTick(data.price);
+          const data = JSON.parse(e.data as string);
+
+          if (data.msg_type === "tick" && data.tick?.quote !== undefined) {
+            const price = data.tick.quote as number;
+
+            livePricesRef.current.push(price);
+            if (livePricesRef.current.length > MAX_TICKS) {
+              livePricesRef.current.shift();
+            }
+
+            lastPriceRef.current = price;
+            setWsTickCount((n) => n + 1);
+            onAddTick(price);
           }
-        } catch {}
+        } catch {
+        }
       };
+
       wsRef.current = ws;
     } catch {
       setWsStatus("error");
@@ -74,6 +108,8 @@ export function DataInput({ onCSVLoad, onAddTick, onClear, totalTicks, isProcess
     }
   };
 
+  const isDerivUrl = wsUrl.includes("deriv.com");
+
   return (
     <div className="rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
       <div className="flex items-center justify-between mb-3">
@@ -86,7 +122,7 @@ export function DataInput({ onCSVLoad, onAddTick, onClear, totalTicks, isProcess
             </div>
           )}
           {totalTicks > 0 && (
-            <span className="text-xs text-gray-400 font-mono">{totalTicks.toLocaleString()} ticks loaded</span>
+            <span className="text-xs text-gray-400 font-mono">{totalTicks.toLocaleString()} ticks</span>
           )}
           {totalTicks > 0 && (
             <button
@@ -113,7 +149,7 @@ export function DataInput({ onCSVLoad, onAddTick, onClear, totalTicks, isProcess
           onClick={() => setMode("realtime")}
           data-testid="button-mode-realtime"
         >
-          Real-Time
+          Live Stream
         </button>
       </div>
 
@@ -147,56 +183,70 @@ export function DataInput({ onCSVLoad, onAddTick, onClear, totalTicks, isProcess
 
       {mode === "realtime" && (
         <div className="space-y-3">
+          {isDerivUrl && (
+            <div className="rounded-lg bg-violet-500/10 border border-violet-500/25 px-3 py-2 text-xs text-violet-300">
+              <span className="font-semibold">Deriv detected</span> — will subscribe to{" "}
+              <span className="font-mono text-violet-200">STEPINDEX</span> on connect
+            </div>
+          )}
+
           <div className="flex gap-2">
             <input
               value={wsUrl}
               onChange={(e) => setWsUrl(e.target.value)}
-              placeholder="wss://your-feed-url"
-              className="flex-1 rounded-lg bg-white/8 border border-white/15 text-white placeholder-gray-500 px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50"
+              placeholder="wss://ws.deriv.com/websockets/v3?app_id=1089"
+              className="flex-1 rounded-lg bg-white/8 border border-white/15 text-white placeholder-gray-500 px-3 py-2 text-xs focus:outline-none focus:border-cyan-500/50 font-mono"
               data-testid="input-ws-url"
             />
-            {wsStatus !== "connected" ? (
-              <button
-                onClick={connectWS}
-                className="rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 px-3 py-2 text-xs font-semibold hover:bg-cyan-500/30 transition-colors flex items-center gap-1.5"
-                data-testid="button-ws-connect"
-              >
-                <Wifi className="w-3.5 h-3.5" />
-                Connect
-              </button>
-            ) : (
-              <button
-                onClick={disconnectWS}
-                className="rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 px-3 py-2 text-xs font-semibold hover:bg-rose-500/30 transition-colors flex items-center gap-1.5"
-                data-testid="button-ws-disconnect"
-              >
-                <WifiOff className="w-3.5 h-3.5" />
-                Disconnect
-              </button>
-            )}
           </div>
+
+          {wsStatus !== "connected" ? (
+            <button
+              onClick={connectLive}
+              className="w-full rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-3 py-2.5 text-sm font-bold hover:bg-emerald-500/30 transition-colors flex items-center justify-center gap-2"
+              data-testid="button-ws-connect-live"
+            >
+              <Radio className="w-4 h-4 animate-pulse" />
+              Connect Live
+            </button>
+          ) : (
+            <button
+              onClick={disconnectWS}
+              className="w-full rounded-lg bg-rose-500/20 text-rose-300 border border-rose-500/40 px-3 py-2.5 text-sm font-bold hover:bg-rose-500/30 transition-colors flex items-center justify-center gap-2"
+              data-testid="button-ws-disconnect"
+            >
+              <WifiOff className="w-4 h-4" />
+              Disconnect
+            </button>
+          )}
+
           <div
-            className={`text-xs px-2 py-1 rounded font-mono ${
+            className={`text-xs px-3 py-2 rounded-lg font-mono flex items-center justify-between ${
               wsStatus === "connected" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
               wsStatus === "connecting" ? "bg-yellow-500/10 text-yellow-400 border border-yellow-500/20" :
               wsStatus === "error" ? "bg-rose-500/10 text-rose-400 border border-rose-500/20" :
               "bg-white/5 text-gray-500 border border-white/10"
             }`}
           >
-            {wsStatus === "connected" ? "● Connected — receiving ticks" :
-             wsStatus === "connecting" ? "⟳ Connecting..." :
-             wsStatus === "error" ? "✕ Connection failed" :
-             "○ Disconnected"}
+            <span>
+              {wsStatus === "connected" ? "● Live — STEPINDEX streaming" :
+               wsStatus === "connecting" ? "⟳ Handshaking..." :
+               wsStatus === "error" ? "✕ Connection failed" :
+               "○ Disconnected"}
+            </span>
+            {wsStatus === "connected" && wsTickCount > 0 && (
+              <span className="text-emerald-300">{wsTickCount} ticks</span>
+            )}
           </div>
 
           <div className="border-t border-white/10 pt-3">
-            <div className="text-xs text-gray-400 mb-2">Manual tick injection (for testing)</div>
+            <div className="text-xs text-gray-400 mb-2">Manual tick injection</div>
             <div className="flex gap-2">
               <input
                 value={manualPrice}
                 onChange={(e) => setManualPrice(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && addManualTick()}
-                placeholder="Price (e.g. 7940.50)"
+                placeholder="e.g. 7940.50"
                 className="flex-1 rounded-lg bg-white/8 border border-white/15 text-white placeholder-gray-500 px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50"
                 data-testid="input-manual-price"
               />
