@@ -1,14 +1,23 @@
 
-import { useMemo } from "react";
+import { useMemo, useEffect, useRef } from "react";
 
 interface Props {
   prices: number[];
   windowSize: number;
   ema50: number;
   currentPrice: number;
+  isLive?: boolean;
 }
 
-export function PriceChart({ prices, windowSize, ema50, currentPrice }: Props) {
+export function PriceChart({ prices, windowSize, ema50, currentPrice, isLive }: Props) {
+  const pulseRef = useRef(false);
+
+  useEffect(() => {
+    pulseRef.current = true;
+    const t = setTimeout(() => { pulseRef.current = false; }, 600);
+    return () => clearTimeout(t);
+  }, [currentPrice]);
+
   const displayPrices = useMemo(() => {
     return prices.slice(-Math.min(windowSize, 200));
   }, [prices, windowSize]);
@@ -48,21 +57,31 @@ export function PriceChart({ prices, windowSize, ema50, currentPrice }: Props) {
   return (
     <div className="rounded-xl border border-white/10 bg-white/5 p-4 backdrop-blur-sm">
       <div className="flex items-center justify-between mb-3">
-        <h3 className="text-sm font-semibold text-cyan-400 tracking-wider uppercase">
-          Price Feed
-        </h3>
+        <div className="flex items-center gap-2">
+          <h3 className="text-sm font-semibold text-cyan-400 tracking-wider uppercase">
+            Price Feed
+          </h3>
+          {isLive && (
+            <span className="flex items-center gap-1.5 rounded-full px-2 py-0.5 bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-400 font-semibold">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse inline-block" />
+              LIVE
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5 text-xs">
             <div className="w-4 h-0.5 bg-cyan-400" />
             <span className="text-gray-400">Price</span>
           </div>
           <div className="flex items-center gap-1.5 text-xs">
-            <div className="w-4 h-0.5 bg-orange-400 opacity-60" style={{ borderTop: "2px dashed" }} />
+            <div className="w-4 border-t border-orange-400/60 border-dashed" />
             <span className="text-gray-400">EMA-50</span>
           </div>
-          <div className={`text-sm font-bold font-mono ${priceChange >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+          <div className={`text-sm font-bold font-mono transition-colors duration-300 ${priceChange >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
             {currentPrice.toFixed(2)}
-            <span className="text-xs ml-1">{priceChange >= 0 ? "▲" : "▼"}{Math.abs(priceChange).toFixed(2)}</span>
+            <span className="text-xs ml-1">
+              {priceChange >= 0 ? "▲" : "▼"}{Math.abs(priceChange).toFixed(2)}
+            </span>
           </div>
         </div>
       </div>
@@ -97,8 +116,23 @@ export function PriceChart({ prices, windowSize, ema50, currentPrice }: Props) {
           opacity="0.6"
         />
 
-        <circle cx={lastX} cy={currentY} r="3" fill="#06b6d4" />
-        <circle cx={lastX} cy={currentY} r="6" fill="none" stroke="#06b6d4" strokeWidth="1" opacity="0.5" />
+        {/* Current price dot with live ring */}
+        {isLive && (
+          <circle
+            cx={lastX}
+            cy={currentY}
+            r="10"
+            fill="none"
+            stroke="#22c55e"
+            strokeWidth="1"
+            opacity="0.3"
+          >
+            <animate attributeName="r" from="6" to="14" dur="1.2s" repeatCount="indefinite" />
+            <animate attributeName="opacity" from="0.4" to="0" dur="1.2s" repeatCount="indefinite" />
+          </circle>
+        )}
+        <circle cx={lastX} cy={currentY} r="3" fill={isLive ? "#22c55e" : "#06b6d4"} />
+        <circle cx={lastX} cy={currentY} r="6" fill="none" stroke={isLive ? "#22c55e" : "#06b6d4"} strokeWidth="1" opacity="0.5" />
       </svg>
 
       <div className="mt-2 flex justify-between text-[10px] text-gray-500 font-mono">

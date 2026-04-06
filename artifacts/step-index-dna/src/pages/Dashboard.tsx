@@ -81,7 +81,7 @@ export function Dashboard() {
   const [windowSize, setWindowSize] = useState(500);
   const [exportFlash, setExportFlash] = useState(false);
 
-  const { result, isProcessing, totalTicks, loadCSV, addTick, clearData, prices } = useDNA({
+  const { result, isProcessing, totalTicks, loadCSV, addTick, clearData, prices, lastTickPrice, isLive } = useDNA({
     windowSize,
   });
 
@@ -128,6 +128,15 @@ export function Dashboard() {
             </div>
 
             <div className="flex items-center gap-2 text-xs">
+              {isLive && (
+                <span className="flex items-center gap-1.5 rounded-full px-2 py-0.5 bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-semibold">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse inline-block" />
+                  LIVE
+                  {lastTickPrice !== null && (
+                    <span className="font-mono text-emerald-300 ml-0.5">{lastTickPrice.toFixed(2)}</span>
+                  )}
+                </span>
+              )}
               <Activity className={`w-3.5 h-3.5 ${isProcessing ? "text-yellow-400 animate-pulse" : totalTicks > 0 ? "text-emerald-400" : "text-gray-500"}`} />
               <span className={`font-mono ${isProcessing ? "text-yellow-400" : totalTicks > 0 ? "text-emerald-400" : "text-gray-500"}`}>
                 {isProcessing ? "Computing..." : totalTicks > 0 ? `${totalTicks.toLocaleString()} ticks` : "No data"}
@@ -194,6 +203,7 @@ export function Dashboard() {
                 windowSize={windowSize}
                 ema50={result.exhaustion.ema50}
                 currentPrice={prices[prices.length - 1] || 0}
+                isLive={isLive}
               />
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
