@@ -67,9 +67,16 @@ export function useDNA({ windowSize }: UseDNAOptions): UseDNAReturn {
           triggerCompute(latestPricesRef.current);
         }
       } else if (type === "error") {
+        console.error("[dnaWorker] computation error:", data);
         setIsProcessing(false);
         pendingRef.current = false;
       }
+    };
+
+    worker.onerror = (err) => {
+      console.error("[dnaWorker] worker crashed:", err.message, err.filename, err.lineno);
+      setIsProcessing(false);
+      pendingRef.current = false;
     };
 
     workerRef.current = worker;
