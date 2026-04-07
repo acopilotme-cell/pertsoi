@@ -10,6 +10,7 @@ import { SignalPanel } from "../components/SignalPanel";
 import { RegimeTimeline } from "../components/RegimeTimeline";
 import { DataInput } from "../components/DataInput";
 import { PriceChart } from "../components/PriceChart";
+import { DiscoveryIntelligencePanel } from "../components/DiscoveryIntelligence";
 
 function exportBotJSON(result: DNAResult, totalTicks: number) {
   const lastRegime = result.regimes[result.regimes.length - 1] ?? null;
@@ -65,6 +66,39 @@ function exportBotJSON(result: DNAResult, totalTicks: number) {
       result.confidence.mcs > 75
         ? `Confidence ${result.confidence.mcs.toFixed(1)}% — entry conditions met. Target digit: ${result.confidence.anchorDigit ?? "any"}.`
         : `Confidence ${result.confidence.mcs.toFixed(1)}% — below 75% threshold. Standing by.`,
+    discovery_intelligence: (() => {
+      const live = result.discoveryIntelligence.liveSignal;
+      const topSignal = result.discoveryIntelligence.patterns3.find(p => p.promoted)
+        ?? result.discoveryIntelligence.patterns4.find(p => p.promoted)
+        ?? null;
+      return {
+        current_rsi: parseFloat(result.discoveryIntelligence.currentRSI.toFixed(1)),
+        current_adx: parseFloat(result.discoveryIntelligence.currentADX.toFixed(1)),
+        live_signal: live ? {
+          pattern: live.key,
+          discovery_phase: live.phase,
+          signal_direction: live.direction,
+          execution_state: live.state,
+          confidence_pct: parseFloat(live.confidence.toFixed(1)),
+          avg_continuation_ticks: parseFloat(live.avgContinuation.toFixed(2)),
+          cancelled: live.cancelled,
+          cancel_reason: live.cancelReason ?? null,
+          recommended_contract_ticks:
+            live.avgContinuation >= 6 ? 3 : live.avgContinuation >= 5 ? 2 : 1,
+        } : null,
+        top_signal_pattern: topSignal ? {
+          key: topSignal.key,
+          discovery_phase: topSignal.phase,
+          direction: topSignal.direction,
+          frequency: topSignal.frequency,
+          avg_continuation_ticks: parseFloat(topSignal.avgContinuation.toFixed(2)),
+          confidence_pct: parseFloat(topSignal.confidence.toFixed(1)),
+          avg_rsi_at_discovery: parseFloat(topSignal.avgRSI.toFixed(1)),
+          avg_adx_at_discovery: parseFloat(topSignal.avgADX.toFixed(1)),
+          avg_digit_z_at_discovery: parseFloat(topSignal.avgDigitZ.toFixed(3)),
+        } : null,
+      };
+    })(),
   };
 
   const jsonData = JSON.stringify(payload, null, 2);
@@ -248,6 +282,10 @@ export function Dashboard() {
             </div>
           )}
         </div>
+
+        {result && (
+          <DiscoveryIntelligencePanel data={result.discoveryIntelligence} />
+        )}
       </main>
     </div>
   );
