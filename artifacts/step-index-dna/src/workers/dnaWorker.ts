@@ -1,8 +1,5 @@
 
-export interface TickData {
-  price: number;
-  tickTime?: number;
-}
+// ─── Core Types ───────────────────────────────────────────────────────────────
 
 export interface DigitEntropy {
   counts: number[];
@@ -94,6 +91,57 @@ export interface DiscoveryIntelligence {
   currentADX: number;
 }
 
+// ─── Regime State Machine Types ───────────────────────────────────────────────
+
+export type RegimeName = "A" | "B" | "C" | "D";
+
+export interface PhysicsMetrics {
+  rsi: number;
+  adx: number;
+  bbw: number;
+  strain: number;
+  ema50: number;
+  stdDev20: number;
+}
+
+export interface PatternEntry {
+  sequence: string;
+  action: "CALL" | "PUT" | "NEUTRAL";
+  persistenceScore: number;
+  totalSeen: number;
+  successCount: number;
+  safetyBox: {
+    rsi: [number, number];
+    bbw: [number, number];
+    strain: [number, number];
+  };
+  avgExtension: number;
+  isElite: boolean;
+}
+
+export interface RegimeAtlas {
+  [regimeKey: string]: {
+    elitePatterns: PatternEntry[];
+    allPatterns: PatternEntry[];
+  };
+}
+
+export interface EvolutionaryState {
+  version: string;
+  generatedAt: string;
+  activeRegime: RegimeName;
+  persistenceRatio: number;
+  regimeDuration: number;
+  physicsMetrics: PhysicsMetrics;
+  entryGate: boolean;
+  regimeAtlas: RegimeAtlas;
+  globalConfig: {
+    minPersistenceToTrade: number;
+    minOccurrencesToPromote: number;
+    hysteresisWindow: number;
+  };
+}
+
 export interface DNAResult {
   entropy: DigitEntropy;
   markov: MarkovState;
@@ -101,6 +149,7 @@ export interface DNAResult {
   confidence: MasterConfidence;
   regimes: Regime[];
   discoveryIntelligence: DiscoveryIntelligence;
+  evolutionaryState: EvolutionaryState;
   windowSize: number;
   totalTicks: number;
 }
@@ -122,12 +171,37 @@ interface PatternOccurrence {
   digitZ: number;
 }
 
-// ─── Existing Helpers ─────────────────────────────────────────────────────────
+interface AllArrays {
+  rsiArr: number[];
+  adxArr: number[];
+  digitZArr: number[];
+  ema50Arr: number[];
+  stdDev20Arr: number[];
+  bbwArr: number[];
+  upperBandArr: number[];
+  lowerBandArr: number[];
+  strainArr: number[];
+  dirTicks: DirTick[];
+}
+
+interface RawPatternData {
+  totalSeen: number;
+  upSuccess: number;
+  downSuccess: number;
+  streakLengths: number[];
+  safetyRSI: number[];
+  safetyBBW: number[];
+  safetyStrain: number[];
+}
+
+// ─── Constants ────────────────────────────────────────────────────────────────
 
 const DIGIT_COLORS: Record<number, string> = {
   0: "#6366f1", 1: "#8b5cf6", 2: "#a855f7", 3: "#ec4899", 4: "#f43f5e",
   5: "#f97316", 6: "#eab308", 7: "#22c55e", 8: "#14b8a6", 9: "#06b6d4",
 };
+
+// ─── Shared Math Helpers ──────────────────────────────────────────────────────
 
 function extractDigit(price: number): number {
   return Math.round(Math.round(price * 10) % 10);
@@ -142,6 +216,151 @@ function calcEMA(prices: number[], period: number): number[] {
   }
   return emas;
 }
+
+/** Wilder RSI precomputed for all price indices O(n) */
+function calcRSIArray(prices: number[], period = 14): number[] {
+  const result = new Array(prices.length).fill(50);
+  if (prices.length <= period) return result;
+  let avgGain = 0, avgLoss = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = prices[i] - prices[i - 1];
+    avgGain += Math.max(d, 0) / period;
+    avgLoss += Math.max(-d, 0) / period;
+  }
+  result[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  for (let i = period + 1; i < prices.length; i++) {
+    const d = prices[i] - prices[i - 1];
+    avgGain = (avgGain * (period - 1) + Math.max(d, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-d, 0)) / period;
+    result[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
+  }
+  return result;
+}
+
+/** Wilder ADX precomputed for all price indices O(n) */
+function calcADXArray(prices: number[], period = 14): number[] {
+  const out = new Array(prices.length).fill(20);
+  if (prices.length < period * 2 + 1) return out;
+  const plusDM: number[] = [0], minusDM: number[] = [0], tr: number[] = [0];
+  for (let i = 1; i < prices.length; i++) {
+    const d = prices[i] - prices[i - 1];
+    plusDM.push(Math.max(d, 0));
+    minusDM.push(Math.max(-d, 0));
+    tr.push(Math.abs(d));
+  }
+  let sP = plusDM.slice(1, period + 1).reduce((a, b) => a + b, 0);
+  let sM = minusDM.slice(1, period + 1).reduce((a, b) => a + b, 0);
+  let sT = tr.slice(1, period + 1).reduce((a, b) => a + b, 0);
+  const dxList: { idx: number; val: number }[] = [];
+  for (let i = period + 1; i < prices.length; i++) {
+    sP = sP - sP / period + plusDM[i];
+    sM = sM - sM / period + minusDM[i];
+    sT = sT - sT / period + tr[i];
+    if (sT === 0) { dxList.push({ idx: i, val: 0 }); continue; }
+    const pDI = 100 * sP / sT;
+    const mDI = 100 * sM / sT;
+    const diSum = pDI + mDI;
+    dxList.push({ idx: i, val: diSum === 0 ? 0 : 100 * Math.abs(pDI - mDI) / diSum });
+  }
+  if (dxList.length < period) return out;
+  let adx = dxList.slice(0, period).reduce((a, b) => a + b.val, 0) / period;
+  out[dxList[period - 1].idx] = adx;
+  for (let k = period; k < dxList.length; k++) {
+    adx = (adx * (period - 1) + dxList[k].val) / period;
+    out[dxList[k].idx] = adx;
+  }
+  let last = 20;
+  for (let i = 0; i < out.length; i++) { if (out[i] !== 20) last = out[i]; else out[i] = last; }
+  return out;
+}
+
+/** Rolling last-digit Z-score (window=100) at every index */
+function calcDigitZArray(prices: number[], window = 100): number[] {
+  const result = new Array(prices.length).fill(0);
+  const counts = new Array(10).fill(0);
+  for (let i = 0; i < prices.length; i++) {
+    counts[extractDigit(prices[i])]++;
+    if (i >= window) counts[extractDigit(prices[i - window])]--;
+    const N = Math.min(i + 1, window);
+    const expected = N * 0.1;
+    const stdDev = Math.sqrt(N * 0.1 * 0.9);
+    result[i] = stdDev > 0 ? (counts[extractDigit(prices[i])] - expected) / stdDev : 0;
+  }
+  return result;
+}
+
+/** Rolling Standard Deviation (period=20) at every index O(n) */
+function calcStdDevArray(prices: number[], period = 20): number[] {
+  const result = new Array(prices.length).fill(0);
+  for (let i = period - 1; i < prices.length; i++) {
+    const slice = prices.slice(i - period + 1, i + 1);
+    const mean = slice.reduce((a, b) => a + b, 0) / period;
+    const variance = slice.reduce((a, b) => a + (b - mean) ** 2, 0) / period;
+    result[i] = Math.sqrt(variance);
+  }
+  const firstValid = result[period - 1];
+  for (let i = 0; i < period - 1; i++) result[i] = firstValid;
+  return result;
+}
+
+/** Bollinger Band data (period=20, mult=2) at every index */
+function calcBBWData(prices: number[], stdDev20Arr: number[], period = 20): {
+  bbwArr: number[]; upperBandArr: number[]; lowerBandArr: number[];
+} {
+  const n = prices.length;
+  const bbwArr = new Array(n).fill(0.5);
+  const upperBandArr = new Array(n).fill(prices[0] ?? 0);
+  const lowerBandArr = new Array(n).fill(prices[0] ?? 0);
+  for (let i = period - 1; i < n; i++) {
+    const slice = prices.slice(i - period + 1, i + 1);
+    const sma = slice.reduce((a, b) => a + b, 0) / period;
+    const std = stdDev20Arr[i];
+    const upper = sma + 2 * std;
+    const lower = sma - 2 * std;
+    upperBandArr[i] = upper;
+    lowerBandArr[i] = lower;
+    bbwArr[i] = sma > 0 ? (upper - lower) / sma : 0;
+  }
+  for (let i = 0; i < period - 1; i++) {
+    upperBandArr[i] = upperBandArr[period - 1];
+    lowerBandArr[i] = lowerBandArr[period - 1];
+    bbwArr[i] = bbwArr[period - 1];
+  }
+  return { bbwArr, upperBandArr, lowerBandArr };
+}
+
+/** Evolutionary Strain = |price - EMA50| / (StdDev20 * 2) */
+function calcStrainArray(prices: number[], ema50Arr: number[], stdDev20Arr: number[]): number[] {
+  return prices.map((p, i) => {
+    const std2 = stdDev20Arr[i] * 2;
+    return std2 === 0 ? 0 : Math.abs(p - ema50Arr[i]) / std2;
+  });
+}
+
+/** Build U/D direction ticks, skipping flat prices */
+function calcDirTicks(prices: number[]): DirTick[] {
+  const result: DirTick[] = [];
+  for (let i = 1; i < prices.length; i++) {
+    if (prices[i] > prices[i - 1]) result.push({ dir: "U", priceIdx: i });
+    else if (prices[i] < prices[i - 1]) result.push({ dir: "D", priceIdx: i });
+  }
+  return result;
+}
+
+/** Precompute ALL shared arrays once per compute call */
+function computeAllArrays(prices: number[]): AllArrays {
+  const ema50Arr = calcEMA(prices, 50);
+  const rsiArr = calcRSIArray(prices);
+  const adxArr = calcADXArray(prices);
+  const digitZArr = calcDigitZArray(prices);
+  const stdDev20Arr = calcStdDevArray(prices);
+  const { bbwArr, upperBandArr, lowerBandArr } = calcBBWData(prices, stdDev20Arr);
+  const strainArr = calcStrainArray(prices, ema50Arr, stdDev20Arr);
+  const dirTicks = calcDirTicks(prices);
+  return { rsiArr, adxArr, digitZArr, ema50Arr, stdDev20Arr, bbwArr, upperBandArr, lowerBandArr, strainArr, dirTicks };
+}
+
+// ─── Existing Indicators ──────────────────────────────────────────────────────
 
 function calcDigitEntropy(prices: number[], windowSize: number): DigitEntropy {
   const slice = prices.slice(-windowSize);
@@ -284,119 +503,20 @@ function detectRegimes(prices: number[]): Regime[] {
 
 // ─── Discovery Intelligence Engine ───────────────────────────────────────────
 
-/** Build U/D direction tick list, skipping flat prices */
-function calcDirTicks(prices: number[]): DirTick[] {
-  const result: DirTick[] = [];
-  for (let i = 1; i < prices.length; i++) {
-    if (prices[i] > prices[i-1]) result.push({ dir: "U", priceIdx: i });
-    else if (prices[i] < prices[i-1]) result.push({ dir: "D", priceIdx: i });
-    // flat: skip — handled separately in signal phase cancellation
-  }
-  return result;
-}
-
-/** Wilder RSI at every price index (O(n)) */
-function calcRSIArray(prices: number[], period = 14): number[] {
-  const result = new Array(prices.length).fill(50);
-  if (prices.length <= period) return result;
-  let avgGain = 0, avgLoss = 0;
-  for (let i = 1; i <= period; i++) {
-    const d = prices[i] - prices[i-1];
-    avgGain += Math.max(d, 0) / period;
-    avgLoss += Math.max(-d, 0) / period;
-  }
-  result[period] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-  for (let i = period + 1; i < prices.length; i++) {
-    const d = prices[i] - prices[i-1];
-    avgGain = (avgGain * (period-1) + Math.max(d, 0)) / period;
-    avgLoss = (avgLoss * (period-1) + Math.max(-d, 0)) / period;
-    result[i] = avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss);
-  }
-  return result;
-}
-
-/** Wilder ADX at every price index (O(n)) — simplified for single-price series */
-function calcADXArray(prices: number[], period = 14): number[] {
-  const out = new Array(prices.length).fill(20);
-  if (prices.length < period * 2 + 1) return out;
-  const plusDM: number[] = [0], minusDM: number[] = [0], tr: number[] = [0];
-  for (let i = 1; i < prices.length; i++) {
-    const d = prices[i] - prices[i-1];
-    plusDM.push(Math.max(d, 0));
-    minusDM.push(Math.max(-d, 0));
-    tr.push(Math.abs(d));
-  }
-  let sPlus = plusDM.slice(1, period+1).reduce((a,b)=>a+b,0);
-  let sMinus= minusDM.slice(1, period+1).reduce((a,b)=>a+b,0);
-  let sTR   = tr.slice(1, period+1).reduce((a,b)=>a+b,0);
-  const dxList: { idx: number; val: number }[] = [];
-  for (let i = period + 1; i < prices.length; i++) {
-    sPlus  = sPlus  - sPlus/period  + plusDM[i];
-    sMinus = sMinus - sMinus/period + minusDM[i];
-    sTR    = sTR    - sTR/period    + tr[i];
-    if (sTR === 0) { dxList.push({ idx: i, val: 0 }); continue; }
-    const pDI = 100 * sPlus  / sTR;
-    const mDI = 100 * sMinus / sTR;
-    const diSum = pDI + mDI;
-    dxList.push({ idx: i, val: diSum === 0 ? 0 : 100 * Math.abs(pDI - mDI) / diSum });
-  }
-  if (dxList.length < period) return out;
-  let adx = dxList.slice(0, period).reduce((a,b)=>a+b.val,0) / period;
-  out[dxList[period-1].idx] = adx;
-  for (let k = period; k < dxList.length; k++) {
-    adx = (adx * (period-1) + dxList[k].val) / period;
-    out[dxList[k].idx] = adx;
-  }
-  // fill gaps forward
-  let last = 20;
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] !== 20) last = out[i];
-    else out[i] = last;
-  }
-  return out;
-}
-
-/** Rolling last-digit Z-score (window=100 prices) at every index */
-function calcDigitZArray(prices: number[], window = 100): number[] {
-  const result = new Array(prices.length).fill(0);
-  const counts = new Array(10).fill(0);
-  for (let i = 0; i < prices.length; i++) {
-    counts[extractDigit(prices[i])]++;
-    if (i >= window) counts[extractDigit(prices[i - window])]--;
-    const N = Math.min(i + 1, window);
-    const expected = N * 0.1;
-    const stdDev = Math.sqrt(N * 0.1 * 0.9);
-    const d = extractDigit(prices[i]);
-    result[i] = stdDev > 0 ? (counts[d] - expected) / stdDev : 0;
-  }
-  return result;
-}
-
 function buildDiscoveryPatterns(
-  dirTicks: DirTick[],
-  prices: number[],
-  patLen: 3 | 4,
-  rsiArr: number[],
-  adxArr: number[],
-  digitZArr: number[]
+  dirTicks: DirTick[], prices: number[], patLen: 3 | 4,
+  rsiArr: number[], adxArr: number[], digitZArr: number[]
 ): Map<string, PatternOccurrence[]> {
   const store = new Map<string, PatternOccurrence[]>();
   if (dirTicks.length < patLen + 1) return store;
-
-  // Only start analysis after first 50 price ticks
   const startDirIdx = dirTicks.findIndex(d => d.priceIdx >= 50);
   if (startDirIdx < 0) return store;
   const iStart = Math.max(startDirIdx, patLen - 1);
-
-  // Leave enough room for at least 1 continuation tick
   const iEnd = dirTicks.length - 2;
-
   for (let i = iStart; i <= iEnd; i++) {
     const patStart = i - (patLen - 1);
     if (patStart < 0) continue;
     const key = dirTicks.slice(patStart, i + 1).map(d => d.dir).join("");
-
-    // Measure continuation length (consecutive same-direction direction-ticks after pattern)
     const contStart = i + 1;
     let contDir: "UP" | "DOWN" | "none" = "none";
     let contLength = 0;
@@ -409,16 +529,10 @@ function buildDiscoveryPatterns(
         else break;
       }
     }
-
     const priceIdx = dirTicks[i].priceIdx;
     const occ: PatternOccurrence = {
-      dirIdx: i,
-      priceIdx,
-      contDir,
-      contLength,
-      rsi: rsiArr[priceIdx] ?? 50,
-      adx: adxArr[priceIdx] ?? 20,
-      digitZ: digitZArr[priceIdx] ?? 0,
+      dirIdx: i, priceIdx, contDir, contLength,
+      rsi: rsiArr[priceIdx] ?? 50, adx: adxArr[priceIdx] ?? 20, digitZ: digitZArr[priceIdx] ?? 0,
     };
     if (!store.has(key)) store.set(key, []);
     store.get(key)!.push(occ);
@@ -427,165 +541,314 @@ function buildDiscoveryPatterns(
 }
 
 function summarizePatterns(
-  store: Map<string, PatternOccurrence[]>,
-  phase: 3 | 4,
-  totalDirTicks: number
+  store: Map<string, PatternOccurrence[]>, phase: 3 | 4, totalDirTicks: number
 ): DiscoveryPattern[] {
-  // For promotion: continuation must reach >=4 ticks (both phase 3 and 4)
   const MIN_CONT = 4;
-
   const results: DiscoveryPattern[] = [];
-
   for (const [key, occs] of store) {
     if (occs.length < 2) continue;
-
     const contLengths = occs.map(o => o.contLength);
     const avgContinuation = contLengths.reduce((a,b)=>a+b,0) / contLengths.length;
-
-    // Occurrences where continuation ran >=4 direction-ticks in one direction
     const promotable = occs.filter(o => o.contDir !== "none" && o.contLength >= MIN_CONT);
-
-    // Determine dominant direction among promotable occurrences
     const upCount   = promotable.filter(o => o.contDir === "UP").length;
     const downCount = promotable.filter(o => o.contDir === "DOWN").length;
     let direction: "UP" | "DOWN" | "mixed";
-    if (promotable.length === 0) {
-      direction = "mixed";
-    } else if (upCount > downCount * 1.4) {
-      direction = "UP";
-    } else if (downCount > upCount * 1.4) {
-      direction = "DOWN";
-    } else {
-      direction = "mixed";
-    }
-
+    if (promotable.length === 0) direction = "mixed";
+    else if (upCount > downCount * 1.4) direction = "UP";
+    else if (downCount > upCount * 1.4) direction = "DOWN";
+    else direction = "mixed";
     const confidence = (promotable.length / occs.length) * 100;
     const promoted = confidence >= 50 && direction !== "mixed";
-
-    // Heatmap: buckets 1–10+
     const heatmap: HeatmapBucket[] = [];
     for (let t = 1; t <= 10; t++) {
       const count = contLengths.filter(l => (t < 10 ? l === t : l >= 10)).length;
       heatmap.push({ ticks: t, count, pct: (count / occs.length) * 100 });
     }
-
-    // Tick intervals between occurrences (in price ticks)
-    const sortedPriceIdxs = occs.map(o => o.priceIdx).sort((a,b) => a-b);
+    const sortedIdxs = occs.map(o => o.priceIdx).sort((a,b) => a-b);
     let avgTicksBetween = 0;
-    if (sortedPriceIdxs.length > 1) {
+    if (sortedIdxs.length > 1) {
       const diffs: number[] = [];
-      for (let k = 1; k < sortedPriceIdxs.length; k++) diffs.push(sortedPriceIdxs[k] - sortedPriceIdxs[k-1]);
+      for (let k = 1; k < sortedIdxs.length; k++) diffs.push(sortedIdxs[k] - sortedIdxs[k-1]);
       avgTicksBetween = diffs.reduce((a,b)=>a+b,0) / diffs.length;
     }
-
     const lastOcc = occs.reduce((a,b) => a.dirIdx > b.dirIdx ? a : b);
     const lastSeenTicksAgo = totalDirTicks - 1 - lastOcc.dirIdx;
-
     const avgRSI    = occs.reduce((a,o)=>a+o.rsi,0)    / occs.length;
     const avgADX    = occs.reduce((a,o)=>a+o.adx,0)    / occs.length;
     const avgDigitZ = occs.reduce((a,o)=>a+o.digitZ,0) / occs.length;
-
-    results.push({
-      key, phase, direction, frequency: occs.length,
-      avgTicksBetween, lastSeenTicksAgo, avgContinuation,
-      confidence, promoted, heatmap,
-      avgRSI, avgADX, avgDigitZ,
-    });
+    results.push({ key, phase, direction, frequency: occs.length, avgTicksBetween, lastSeenTicksAgo,
+      avgContinuation, confidence, promoted, heatmap, avgRSI, avgADX, avgDigitZ });
   }
-
   return results.sort((a,b) => b.confidence - a.confidence || b.frequency - a.frequency);
 }
 
 function detectLiveSignal(
-  dirTicks: DirTick[],
-  prices: number[],
-  promoted3: DiscoveryPattern[],
-  promoted4: DiscoveryPattern[]
+  dirTicks: DirTick[], prices: number[],
+  promoted3: DiscoveryPattern[], promoted4: DiscoveryPattern[]
 ): LiveSignal | null {
   if (dirTicks.length < 5) return null;
-
   const map3 = new Map(promoted3.filter(p => p.promoted).map(p => [p.key, p]));
   const map4 = new Map(promoted4.filter(p => p.promoted).map(p => [p.key, p]));
-
   const tryDetect = (patLen: 3 | 4, promotedMap: Map<string, DiscoveryPattern>): LiveSignal | null => {
-    // Check ticksAfter = 1 (signal), 2 (confirm), 3 (entry), 4 (result)
     for (let ticksAfter = 1; ticksAfter <= 4; ticksAfter++) {
       const patEnd   = dirTicks.length - 1 - ticksAfter;
       const patStart = patEnd - (patLen - 1);
       if (patStart < 0 || patEnd < 0) continue;
-
       const key = dirTicks.slice(patStart, patEnd + 1).map(d => d.dir).join("");
       const pattern = promotedMap.get(key);
       if (!pattern) continue;
-
-      // Check for flat ticks in the execution window (patEnd price -> current price)
       const winStart = dirTicks[patEnd].priceIdx + 1;
-      let cancelled = false;
-      let cancelReason: string | undefined;
-
+      let cancelled = false; let cancelReason: string | undefined;
       for (let p = winStart; p < prices.length; p++) {
-        if (prices[p] === prices[p-1]) {
-          cancelled = true;
-          cancelReason = "Flat tick in execution window";
-          break;
-        }
+        if (prices[p] === prices[p-1]) { cancelled = true; cancelReason = "Flat tick in execution window"; break; }
       }
-
-      // In confirm/entry/result states: direction-ticks after the pattern must match signal direction
       if (!cancelled && ticksAfter >= 2) {
         const expectedDir = pattern.direction === "UP" ? "U" : "D";
         for (let j = patEnd + 1; j <= patEnd + ticksAfter - 1 && j < dirTicks.length; j++) {
-          if (dirTicks[j].dir !== expectedDir) {
-            cancelled = true;
-            cancelReason = "Direction mismatch in confirmation";
-            break;
-          }
+          if (dirTicks[j].dir !== expectedDir) { cancelled = true; cancelReason = "Direction mismatch"; break; }
         }
       }
-
       const states = ["signal", "confirm", "entry", "result"] as const;
-      return {
-        key,
-        phase: patLen,
-        direction: pattern.direction as "UP" | "DOWN",
-        state: states[ticksAfter - 1],
-        ticksAfter,
-        confidence: pattern.confidence,
-        avgContinuation: pattern.avgContinuation,
-        cancelled,
-        cancelReason,
-      };
+      return { key, phase: patLen, direction: pattern.direction as "UP" | "DOWN",
+        state: states[ticksAfter - 1], ticksAfter, confidence: pattern.confidence,
+        avgContinuation: pattern.avgContinuation, cancelled, cancelReason };
     }
     return null;
   };
-
-  // Prefer 4-tick patterns (more specific); fall back to 3-tick
   return tryDetect(4, map4) ?? tryDetect(3, map3);
 }
 
-function calcDiscoveryIntelligence(prices: number[]): DiscoveryIntelligence {
+function calcDiscoveryIntelligence(prices: number[], arrays: AllArrays): DiscoveryIntelligence {
   if (prices.length < 55) {
     return { patterns3: [], patterns4: [], liveSignal: null, currentRSI: 50, currentADX: 20 };
   }
-
-  const dirTicks  = calcDirTicks(prices);
-  const rsiArr    = calcRSIArray(prices);
-  const adxArr    = calcADXArray(prices);
-  const digitZArr = calcDigitZArray(prices);
-
+  const { rsiArr, adxArr, digitZArr, dirTicks } = arrays;
   const currentRSI = rsiArr[rsiArr.length - 1];
   const currentADX = adxArr[adxArr.length - 1];
-
   const store3 = buildDiscoveryPatterns(dirTicks, prices, 3, rsiArr, adxArr, digitZArr);
   const store4 = buildDiscoveryPatterns(dirTicks, prices, 4, rsiArr, adxArr, digitZArr);
-
-  // Show top-10 patterns per phase
   const patterns3 = summarizePatterns(store3, 3, dirTicks.length).slice(0, 10);
   const patterns4 = summarizePatterns(store4, 4, dirTicks.length).slice(0, 10);
-
   const liveSignal = detectLiveSignal(dirTicks, prices, patterns3, patterns4);
-
   return { patterns3, patterns4, liveSignal, currentRSI, currentADX };
+}
+
+// ─── Regime State Machine Engine ──────────────────────────────────────────────
+
+function runRegimeStateMachine(
+  prices: number[],
+  rsiArr: number[], adxArr: number[], bbwArr: number[], strainArr: number[],
+  upperBandArr: number[], lowerBandArr: number[]
+): { current: RegimeName; duration: number; history: RegimeName[] } {
+  const history: RegimeName[] = new Array(prices.length).fill("D");
+  if (prices.length < 20) return { current: "D", duration: 1, history };
+
+  let currentRegime: RegimeName = "D";
+  let candidate: RegimeName = "D";
+  let hysteresisCount = 0;
+  let duration = 0;
+  const upperHist: number[] = [];
+  const lowerHist: number[] = [];
+
+  const required: Record<RegimeName, number> = { A: 5, B: 3, C: 2, D: 1 };
+
+  for (let i = 0; i < prices.length; i++) {
+    if (i < 19) { history[i] = "D"; duration++; continue; }
+
+    const rsi    = rsiArr[i];
+    const adx    = adxArr[i];
+    const bbw    = bbwArr[i];
+    const strain = strainArr[i];
+
+    upperHist.push(upperBandArr[i]);
+    lowerHist.push(lowerBandArr[i]);
+    if (upperHist.length > 4) { upperHist.shift(); lowerHist.shift(); }
+
+    // Bands sliding = both bands moving same direction for 3 consecutive ticks
+    let bandsSliding = false;
+    if (upperHist.length >= 3) {
+      const len = upperHist.length;
+      const uUp = upperHist[len-1] > upperHist[len-2] && upperHist[len-2] > upperHist[len-3];
+      const uDn = upperHist[len-1] < upperHist[len-2] && upperHist[len-2] < upperHist[len-3];
+      const lUp = lowerHist[len-1] > lowerHist[len-2] && lowerHist[len-2] > lowerHist[len-3];
+      const lDn = lowerHist[len-1] < lowerHist[len-2] && lowerHist[len-2] < lowerHist[len-3];
+      bandsSliding = (uUp && lUp) || (uDn && lDn);
+    }
+
+    // Evaluate regime conditions (priority: C > A > B > D)
+    const condC = strain > 2.0 && (rsi > 70 || rsi < 30);
+    const condA = bbw < 0.7 && rsi >= 45 && rsi <= 55;
+    const condB = adx > 25 && strain < 0.5 && bandsSliding;
+
+    const rawCandidate: RegimeName = condC ? "C" : condA ? "A" : condB ? "B" : "D";
+
+    if (rawCandidate === candidate) {
+      hysteresisCount++;
+    } else {
+      candidate = rawCandidate;
+      hysteresisCount = 1;
+    }
+
+    // Regime A exit buffer: exit if BBW > 0.75
+    if (currentRegime === "A" && bbw > 0.75) {
+      currentRegime = "D";
+      duration = 1;
+      candidate = "D";
+      hysteresisCount = 1;
+    } else if (hysteresisCount >= required[candidate] && candidate !== currentRegime) {
+      currentRegime = candidate;
+      duration = 1;
+    } else {
+      duration++;
+    }
+
+    history[i] = currentRegime;
+  }
+
+  return { current: currentRegime, duration, history };
+}
+
+/** Persistence ratio: % of 4-tick streaks that reached a 5th tick (macro window) */
+function calcPersistenceRatio(dirTicks: DirTick[]): number {
+  const slice = dirTicks.slice(-2000);
+  if (slice.length < 10) return 50;
+  let total = 0, reached5 = 0;
+  for (let i = 3; i < slice.length - 1; i++) {
+    const d = slice[i-3].dir;
+    if (slice[i-2].dir === d && slice[i-1].dir === d && slice[i].dir === d) {
+      total++;
+      if (slice[i+1].dir === d) reached5++;
+    }
+  }
+  return total > 0 ? (reached5 / total) * 100 : 50;
+}
+
+/** Build PatternAtlas: which 5-tick pre-sequences lead to 5-tick streaks per regime */
+function runPatternEvolution(
+  dirTicks: DirTick[],
+  regimeHistory: RegimeName[],
+  rsiArr: number[], bbwArr: number[], strainArr: number[]
+): RegimeAtlas {
+  const PRE_LEN = 5;
+  const STREAK_LEN = 5;
+  const raw: Record<string, Record<string, RawPatternData>> = {};
+
+  for (let i = PRE_LEN - 1; i < dirTicks.length - STREAK_LEN; i++) {
+    const firstTick = dirTicks[i - PRE_LEN + 1];
+    const preSeq = dirTicks.slice(i - PRE_LEN + 1, i + 1).map(d => d.dir).join("");
+    const firstPriceIdx = firstTick.priceIdx;
+    const regime = regimeHistory[firstPriceIdx] ?? "D";
+    const regimeKey = `Regime_${regime}`;
+
+    const nextDirs = dirTicks.slice(i + 1, i + 1 + STREAK_LEN);
+    if (nextDirs.length < STREAK_LEN) continue;
+
+    const streakDir = nextDirs[0].dir;
+    const isStreak = nextDirs.every(d => d.dir === streakDir);
+
+    if (!raw[regimeKey]) raw[regimeKey] = {};
+    if (!raw[regimeKey][preSeq]) {
+      raw[regimeKey][preSeq] = {
+        totalSeen: 0, upSuccess: 0, downSuccess: 0,
+        streakLengths: [], safetyRSI: [], safetyBBW: [], safetyStrain: [],
+      };
+    }
+
+    raw[regimeKey][preSeq].totalSeen++;
+
+    if (isStreak) {
+      // Measure total streak extension beyond STREAK_LEN
+      let extension = STREAK_LEN;
+      for (let j = i + 1 + STREAK_LEN; j < dirTicks.length; j++) {
+        if (dirTicks[j].dir === streakDir) extension++;
+        else break;
+      }
+      if (streakDir === "U") raw[regimeKey][preSeq].upSuccess++;
+      else raw[regimeKey][preSeq].downSuccess++;
+      raw[regimeKey][preSeq].streakLengths.push(extension);
+      raw[regimeKey][preSeq].safetyRSI.push(rsiArr[firstPriceIdx] ?? 50);
+      raw[regimeKey][preSeq].safetyBBW.push(bbwArr[firstPriceIdx] ?? 0.5);
+      raw[regimeKey][preSeq].safetyStrain.push(strainArr[firstPriceIdx] ?? 0.5);
+    }
+  }
+
+  const result: RegimeAtlas = {};
+  for (const [regimeKey, patterns] of Object.entries(raw)) {
+    const allEntries: PatternEntry[] = [];
+    for (const [sequence, data] of Object.entries(patterns)) {
+      if (data.totalSeen < 2) continue;
+      const successCount = data.upSuccess + data.downSuccess;
+      const persistenceScore = parseFloat(((successCount / data.totalSeen) * 100).toFixed(1));
+      let action: "CALL" | "PUT" | "NEUTRAL";
+      if (data.upSuccess > data.downSuccess * 1.3) action = "CALL";
+      else if (data.downSuccess > data.upSuccess * 1.3) action = "PUT";
+      else action = "NEUTRAL";
+      const safetyBox = {
+        rsi: data.safetyRSI.length > 0
+          ? [+Math.min(...data.safetyRSI).toFixed(1), +Math.max(...data.safetyRSI).toFixed(1)] as [number,number]
+          : [30, 70] as [number,number],
+        bbw: data.safetyBBW.length > 0
+          ? [+Math.min(...data.safetyBBW).toFixed(3), +Math.max(...data.safetyBBW).toFixed(3)] as [number,number]
+          : [0, 1] as [number,number],
+        strain: data.safetyStrain.length > 0
+          ? [+Math.min(...data.safetyStrain).toFixed(3), +Math.max(...data.safetyStrain).toFixed(3)] as [number,number]
+          : [0, 2] as [number,number],
+      };
+      const avgExtension = data.streakLengths.length > 0
+        ? parseFloat((data.streakLengths.reduce((a,b)=>a+b,0) / data.streakLengths.length).toFixed(1))
+        : 0;
+      allEntries.push({
+        sequence, action, persistenceScore, totalSeen: data.totalSeen, successCount,
+        safetyBox, avgExtension, isElite: data.totalSeen >= 10 && persistenceScore >= 55,
+      });
+    }
+    const sorted = allEntries.sort((a,b) => b.persistenceScore - a.persistenceScore);
+    result[regimeKey] = {
+      elitePatterns: sorted.filter(p => p.isElite),
+      allPatterns: sorted.slice(0, 12),
+    };
+  }
+  return result;
+}
+
+function calcEvolutionaryState(prices: number[], arrays: AllArrays): EvolutionaryState {
+  const { rsiArr, adxArr, bbwArr, upperBandArr, lowerBandArr, strainArr, ema50Arr, stdDev20Arr, dirTicks } = arrays;
+
+  if (prices.length < 20) {
+    return {
+      version: "3.0-EVO", generatedAt: new Date().toISOString(),
+      activeRegime: "D", persistenceRatio: 50, regimeDuration: 1,
+      physicsMetrics: { rsi: 50, adx: 20, bbw: 0.5, strain: 0, ema50: prices[prices.length-1]||0, stdDev20: 0 },
+      entryGate: false, regimeAtlas: {},
+      globalConfig: { minPersistenceToTrade: 55, minOccurrencesToPromote: 10, hysteresisWindow: 5 },
+    };
+  }
+
+  const { current, duration, history } = runRegimeStateMachine(
+    prices, rsiArr, adxArr, bbwArr, strainArr, upperBandArr, lowerBandArr
+  );
+  const persistenceRatio = calcPersistenceRatio(dirTicks);
+  const activeRegime: RegimeName = persistenceRatio < 45 ? "D" : current;
+  const regimeAtlas = runPatternEvolution(dirTicks, history, rsiArr, bbwArr, strainArr);
+
+  const lastIdx = prices.length - 1;
+  const physicsMetrics: PhysicsMetrics = {
+    rsi:     +( rsiArr[lastIdx]     ?? 50).toFixed(1),
+    adx:     +( adxArr[lastIdx]     ?? 20).toFixed(1),
+    bbw:     +( bbwArr[lastIdx]     ?? 0.5).toFixed(4),
+    strain:  +(strainArr[lastIdx]   ?? 0).toFixed(4),
+    ema50:   +(ema50Arr[lastIdx]    ?? prices[lastIdx]).toFixed(4),
+    stdDev20:+(stdDev20Arr[lastIdx] ?? 0).toFixed(6),
+  };
+
+  return {
+    version: "3.0-EVO", generatedAt: new Date().toISOString(),
+    activeRegime, persistenceRatio: +persistenceRatio.toFixed(1),
+    regimeDuration: duration, physicsMetrics,
+    entryGate: activeRegime === "A" || activeRegime === "B",
+    regimeAtlas,
+    globalConfig: { minPersistenceToTrade: 55, minOccurrencesToPromote: 10, hysteresisWindow: 5 },
+  };
 }
 
 // ─── Worker Message Handler ───────────────────────────────────────────────────
@@ -604,17 +867,21 @@ self.onmessage = (e: MessageEvent) => {
     const window = Math.min(windowSize, prices.length);
     const slicedPrices = prices.slice(-window);
 
+    // Compute all shared arrays once
+    const arrays = computeAllArrays(prices);
+
     const entropy    = calcDigitEntropy(prices, window);
     const markov     = calcMarkov(slicedPrices);
     const exhaustion = calcExhaustion(prices);
     const currentPrice = prices[prices.length - 1];
     const confidence = calcMCS(entropy, markov, exhaustion, currentPrice, window, prices);
     const regimes    = detectRegimes(prices);
-    const discoveryIntelligence = calcDiscoveryIntelligence(prices);
+    const discoveryIntelligence = calcDiscoveryIntelligence(prices, arrays);
+    const evolutionaryState     = calcEvolutionaryState(prices, arrays);
 
     const result: DNAResult = {
-      entropy, markov, exhaustion, confidence,
-      regimes, discoveryIntelligence,
+      entropy, markov, exhaustion, confidence, regimes,
+      discoveryIntelligence, evolutionaryState,
       windowSize: window, totalTicks: prices.length,
     };
 

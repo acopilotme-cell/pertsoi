@@ -11,6 +11,8 @@ import { RegimeTimeline } from "../components/RegimeTimeline";
 import { DataInput } from "../components/DataInput";
 import { PriceChart } from "../components/PriceChart";
 import { DiscoveryIntelligencePanel } from "../components/DiscoveryIntelligence";
+import { RegimeStateMachinePanel } from "../components/RegimeStateMachinePanel";
+import { PatternEvolutionPanel } from "../components/PatternEvolutionPanel";
 
 function exportBotJSON(result: DNAResult, totalTicks: number) {
   const lastRegime = result.regimes[result.regimes.length - 1] ?? null;
@@ -66,6 +68,20 @@ function exportBotJSON(result: DNAResult, totalTicks: number) {
       result.confidence.mcs > 75
         ? `Confidence ${result.confidence.mcs.toFixed(1)}% — entry conditions met. Target digit: ${result.confidence.anchorDigit ?? "any"}.`
         : `Confidence ${result.confidence.mcs.toFixed(1)}% — below 75% threshold. Standing by.`,
+    evolutionary_strategy: (() => {
+      const evo = result.evolutionaryState;
+      return {
+        version: evo.version,
+        generatedAt: evo.generatedAt,
+        activeRegime: evo.activeRegime,
+        persistenceRatio: evo.persistenceRatio,
+        regimeDuration: evo.regimeDuration,
+        entryGate: evo.entryGate,
+        physicsMetrics: evo.physicsMetrics,
+        regimeAtlas: evo.regimeAtlas,
+        globalConfig: evo.globalConfig,
+      };
+    })(),
     discovery_intelligence: (() => {
       const live = result.discoveryIntelligence.liveSignal;
       const topSignal = result.discoveryIntelligence.patterns3.find(p => p.promoted)
@@ -285,6 +301,14 @@ export function Dashboard() {
 
         {result && (
           <DiscoveryIntelligencePanel data={result.discoveryIntelligence} />
+        )}
+
+        {result && (
+          <RegimeStateMachinePanel data={result.evolutionaryState} />
+        )}
+
+        {result && (
+          <PatternEvolutionPanel data={result.evolutionaryState} />
         )}
       </main>
     </div>
