@@ -314,12 +314,14 @@ function calcBBWData(prices: number[], stdDev20Arr: number[], period = 20): {
   for (let i = period - 1; i < n; i++) {
     const slice = prices.slice(i - period + 1, i + 1);
     const sma = slice.reduce((a, b) => a + b, 0) / period;
-    const std = stdDev20Arr[i];
+    // Floor std at 0.0001 to prevent BBW collapsing to 0 due to micro-tick rounding
+    const std = Math.max(stdDev20Arr[i], 0.0001);
     const upper = sma + 2 * std;
     const lower = sma - 2 * std;
     upperBandArr[i] = upper;
     lowerBandArr[i] = lower;
-    bbwArr[i] = sma > 0 ? (upper - lower) / sma : 0;
+    // Guard against near-zero SMA (synthetic index prices are always >> 0, but be safe)
+    bbwArr[i] = sma > 0.0001 ? (upper - lower) / sma : std * 4;
   }
   for (let i = 0; i < period - 1; i++) {
     upperBandArr[i] = upperBandArr[period - 1];
@@ -329,11 +331,13 @@ function calcBBWData(prices: number[], stdDev20Arr: number[], period = 20): {
   return { bbwArr, upperBandArr, lowerBandArr };
 }
 
-/** Evolutionary Strain = |price - EMA50| / (StdDev20 * 2) */
+/** Evolutionary Strain = |price - EMA50| / (StdDev20 * 2)
+ *  StdDev floor prevents division-by-zero / Infinity */
 function calcStrainArray(prices: number[], ema50Arr: number[], stdDev20Arr: number[]): number[] {
   return prices.map((p, i) => {
-    const std2 = stdDev20Arr[i] * 2;
-    return std2 === 0 ? 0 : Math.abs(p - ema50Arr[i]) / std2;
+    // Minimum floor = 0.0001 to avoid Infinity/NaN on flat synthetic segments
+    const std2 = Math.max(stdDev20Arr[i], 0.0001) * 2;
+    return Math.abs(p - ema50Arr[i]) / std2;
   });
 }
 
@@ -650,7 +654,8 @@ function runRegimeStateMachine(
   const upperHist: number[] = [];
   const lowerHist: number[] = [];
 
-  const required: Record<RegimeName, number> = { A: 5, B: 3, C: 2, D: 1 };
+  // Hysteresis: A/B locked for 10 ticks; C for 2 ticks (safety priority); D instant
+  const required: Record<RegimeName, number> = { A: 10, B: 10, C: 2, D: 1 };
 
   for (let i = 0; i < prices.length; i++) {
     if (i < 19) { history[i] = "D"; duration++; continue; }
@@ -676,9 +681,10 @@ function runRegimeStateMachine(
     }
 
     // Evaluate regime conditions (priority: C > A > B > D)
+    // Widened: Regime A RSI 40-60 (was 45-55), Regime B ADX > 20 (was 25)
     const condC = strain > 2.0 && (rsi > 70 || rsi < 30);
-    const condA = bbw < 0.7 && rsi >= 45 && rsi <= 55;
-    const condB = adx > 25 && strain < 0.5 && bandsSliding;
+    const condA = bbw < 0.7 && rsi >= 40 && rsi <= 60;
+    const condB = adx > 20 && strain < 0.5 && bandsSliding;
 
     const rawCandidate: RegimeName = condC ? "C" : condA ? "A" : condB ? "B" : "D";
 
@@ -690,11 +696,20 @@ function runRegimeStateMachine(
     }
 
     // Regime A exit buffer: exit if BBW > 0.75
-    if (currentRegime === "A" && bbw > 0.75) {
+    // Regime C can always override A or B immediately (safety)
+    if (currentRegime === "A" && bbw > 0.75 && !condC) {
       currentRegime = "D";
       duration = 1;
       candidate = "D";
       hysteresisCount = 1;
+    } else if (condC && currentRegime !== "C") {
+      // C is a priority interrupt — confirm after just 2 ticks regardless of current lock
+      if (hysteresisCount >= required["C"]) {
+        currentRegime = "C";
+        duration = 1;
+      } else {
+        duration++;
+      }
     } else if (hysteresisCount >= required[candidate] && candidate !== currentRegime) {
       currentRegime = candidate;
       duration = 1;
